@@ -44,18 +44,21 @@ async function searchVinyl(artist, album, releaseYear = null) {
       return null;
     }
 
-    // Build search query - try strict format first
-    let searchQuery = `artist:"${artist}" release_title:"${album}"`;
+    const strictParams = new URLSearchParams({
+      artist,
+      release_title: album || '',
+      type: 'release',
+      format: 'Vinyl',
+      key: consumerKey,
+      secret: consumerSecret
+    });
     if (releaseYear) {
-      searchQuery += ` year:${releaseYear}`;
+      strictParams.set('year', String(releaseYear));
     }
-    
+
     console.log(`[Discogs] Searching for: ${artist} - ${album}`);
-    console.log(`[Discogs] Search query (strict): "${searchQuery}"`);
-    
-    // Build URL with Consumer Key and Secret for authentication
-    const url = `${DISCOGS_API_BASE}/database/search?q=${encodeURIComponent(searchQuery)}&type=release&format=vinyl&key=${consumerKey}&secret=${consumerSecret}`;
-    console.log(`[Discogs] Full URL: ${url.replace(consumerKey, 'KEY').replace(consumerSecret, 'SECRET')}`);
+    const url = `${DISCOGS_API_BASE}/database/search?${strictParams.toString()}`;
+    console.log(`[Discogs] Strict URL: ${url.replace(consumerKey, 'KEY').replace(consumerSecret, 'SECRET')}`);
     
     const response = await fetch(url, {
       method: 'GET',
@@ -87,9 +90,38 @@ async function searchVinyl(artist, album, releaseYear = null) {
       return null;
     }
 
-    const data = await response.json();
+    let data = await response.json();
     
     console.log(`[Discogs] Found ${data.results?.length || 0} results (strict search)`);
+
+    // Vision sometimes swaps artist/album (e.g. "meteora linkin park")
+    if ((!data.results || data.results.length === 0) && artist && album) {
+      const swappedParams = new URLSearchParams({
+        artist: album,
+        release_title: artist,
+        type: 'release',
+        format: 'Vinyl',
+        key: consumerKey,
+        secret: consumerSecret
+      });
+      console.log(`[Discogs] Strict search empty — retrying swapped: ${album} - ${artist}`);
+      const swappedUrl = `${DISCOGS_API_BASE}/database/search?${swappedParams.toString()}`;
+      const swappedResponse = await fetch(swappedUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': USER_AGENT,
+          'Accept': 'application/json',
+        },
+        timeout: 5000
+      });
+      if (swappedResponse.ok) {
+        const swappedData = await swappedResponse.json();
+        console.log(`[Discogs] Found ${swappedData.results?.length || 0} results (swapped search)`);
+        if (swappedData.results && swappedData.results.length > 0) {
+          data = swappedData;
+        }
+      }
+    }
     
     // If no results with strict search, try a simpler search
     if (!data.results || data.results.length === 0) {
@@ -509,7 +541,7 @@ async function enrichVinylItem(item) {
       item.collector_details.album = null;
       item.collector_details.release_year = null;
     }
-    // Strip any followup questions GPT-4o added for vinyl — we only use ours
+    // Never send follow-up questions for vinyl (catalog number / barcode)
     item.followup_questions = [];
 
     let artist = null;
@@ -558,18 +590,16 @@ async function enrichVinylItem(item) {
       }
     }
 
-    // --- VISION FAILED: ask the user for catalog number / barcode ---
+    // --- VISION FAILED: return without Discogs data, no follow-up questions ---
     if (!artist && !album) {
-      console.log('[Discogs] Vision could not identify the vinyl — asking user for catalog number / barcode');
-
-      const fallbackQuestions = buildVinylFallbackQuestions(item);
+      console.log('[Discogs] Vision could not identify the vinyl');
 
       return {
         ...item,
         collector_category: 'vinyl',
         collector_data: null,
-        collector_warning: 'Could not identify vinyl from image. Please provide catalog number or barcode.',
-        followup_questions: fallbackQuestions,
+        collector_warning: 'Could not identify vinyl from image',
+        followup_questions: [],
         identification_source: 'none',
         _base64Image: undefined
       };
@@ -588,7 +618,7 @@ async function enrichVinylItem(item) {
         collector_data: null,
         collector_warning: 'Vinyl not found on Discogs',
         identification_source: source,
-        followup_questions: buildVinylFallbackQuestions(item),
+        followup_questions: [],
         _base64Image: undefined
       };
     }
@@ -609,6 +639,7 @@ async function enrichVinylItem(item) {
       collector_category: 'vinyl',
       collector_data: null,
       collector_warning: `Discogs API error: ${error.message}`,
+      followup_questions: [],
       _base64Image: undefined
     };
   }
@@ -670,37 +701,6 @@ function applyCollectorDataToItem(item, discogsData) {
     tags,
     estimated_value: estimatedValue
   };
-}
-
-/**
- * Build fallback followup questions when vinyl could not be identified.
- * Merges with any existing followup_questions on the item.
- * @param {Object} item - The item being processed
- * @returns {Array} Array of followup question objects
- */
-function buildVinylFallbackQuestions(item) {
-  const existing = item.followup_questions || [];
-  const existingFields = new Set(existing.map(q => q.field));
-
-  const fallback = [];
-
-  if (!existingFields.has('catalog_number')) {
-    fallback.push({
-      field: 'catalog_number',
-      question: 'What is the catalog number on the record label or spine? (e.g. CBS 85224)',
-      priority: 'high'
-    });
-  }
-
-  if (!existingFields.has('barcode')) {
-    fallback.push({
-      field: 'barcode',
-      question: 'Is there a barcode on the sleeve? Please enter the number below it.',
-      priority: 'high'
-    });
-  }
-
-  return [...existing, ...fallback];
 }
 
 module.exports = {

@@ -93,14 +93,13 @@ const extractFilePathFromUrl = (imageUrl) => {
     // Firebase Storage URL format: https://firebasestorage.googleapis.com/v0/b/PROJECT_ID/o/PATH%2FTO%2FFILE?alt=media&token=...
     const url = new URL(imageUrl);
     const pathMatch = url.pathname.match(/\/o\/(.+)/);
-    if (pathMatch) {
-      // Decode the URL-encoded path
+    if (pathMatch && url.hostname.includes('firebasestorage')) {
       return decodeURIComponent(pathMatch[1]);
     }
-    throw new Error('Could not extract file path from URL');
+    return null;
   } catch (error) {
     console.error('Error extracting file path:', error);
-    throw new Error('Invalid Firebase Storage URL format');
+    return null;
   }
 };
 
@@ -110,6 +109,7 @@ const extractFilePathFromUrl = (imageUrl) => {
  * @returns {boolean} Success status
  */
 const deleteImageFromFirebase = async (filePath) => {
+  if (!filePath) return false;
   try {
     const bucket = admin.storage().bucket();
     await bucket.file(filePath).delete();

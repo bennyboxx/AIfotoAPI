@@ -72,12 +72,18 @@ async function detectWebEntities(base64Image) {
 // Generic music-related terms that are NOT artist/album names
 const GENERIC_MUSIC_TERMS = new Set([
   'album', 'album cover', 'albumcover', 'cover', 'sleeve',
-  'vinyl', 'record', 'lp', 'lp record', 'phonograph record',
-  'music', 'song', 'single', 'ep', 'extended play',
+  'vinyl', 'vinilo', 'vinile', 'vinyle', 'record', 'lp', 'lp record',
+  'phonograph record', 'music', 'song', 'single', 'ep', 'extended play',
   'compact disc', 'cd', 'disc', 'dvd',
   'pop music', 'rock music', 'rock', 'pop', 'hip hop music',
   'musician', 'band', 'artist', 'song writer'
 ]);
+
+const FORMAT_TOKEN = 'vinyl|vinilo|vinile|vinyle|lp|record|album|cd|disc|ep|single';
+const FORMAT_STRIP_RE = new RegExp(
+  `\\b(album cover|albumcover|cover|sleeve|phonograph record|music|${FORMAT_TOKEN})\\b`,
+  'gi'
+);
 
 /**
  * Check if a term is a generic music-related term (not an actual artist/album).
@@ -85,6 +91,66 @@ const GENERIC_MUSIC_TERMS = new Set([
 function isGenericTerm(term) {
   if (!term) return true;
   return GENERIC_MUSIC_TERMS.has(term.toLowerCase().trim());
+}
+
+function stripFormatNoise(text) {
+  if (!text) return '';
+  return text
+    .replace(FORMAT_STRIP_RE, ' ')
+    .replace(/\[.*?\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/^\s*[-–—/|,]+|[–—/|,]+\s*$/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Shop/Discogs-style titles are a stronger signal than best-guess word order.
+ * "Linkin Park - Meteora - Vinyl"
+ * "Meteora [Gold/Red Splatter VINYL] (LP) - Linkin Park"
+ */
+function parseCombinedEntity(text) {
+  if (!text || !/[-–—]/.test(text)) return null;
+
+  const triple = text.match(new RegExp(
+    `^(.+?)\\s*[-–—]\\s*(.+?)\\s*[-–—]\\s*(?:${FORMAT_TOKEN})\\b.*$`,
+    'i'
+  ));
+  if (triple) {
+    const artist = stripFormatNoise(triple[1]);
+    const album = stripFormatNoise(triple[2]);
+    if (artist && album && !isGenericTerm(artist) && !isGenericTerm(album)) {
+      return { artist, album };
+    }
+  }
+
+  const lastDash = text.match(/^(.+)\s*[-–—]\s*(.+)$/);
+  if (lastDash) {
+    const left = lastDash[1];
+    const right = lastDash[2];
+    const formatRe = new RegExp(`\\b(?:${FORMAT_TOKEN})\\b`, 'i');
+    if (formatRe.test(left) && !formatRe.test(right)) {
+      const album = stripFormatNoise(left);
+      const artist = stripFormatNoise(right);
+      if (artist && album && !isGenericTerm(artist) && !isGenericTerm(album)) {
+        return { artist, album };
+      }
+    }
+  }
+
+  return null;
+}
+
+function isAtomicName(text) {
+  if (!text || isGenericTerm(text)) return false;
+  if (/[-–—]/.test(text)) return false;
+  if (/[\[\]]/.test(text)) return false;
+  if (text.length > 60) return false;
+  return true;
+}
+
+function namesMatch(a, b) {
+  return a && b && a.toLowerCase() === b.toLowerCase();
 }
 
 /**
@@ -138,20 +204,28 @@ function extractVinylInfoFromWebDetection(webDetection) {
   let album = null;
   let releaseYear = null;
 
-  // Strategy 1: Parse bestGuessLabel — remove trailing "album cover/sleeve/etc."
-  const cleanedGuess = bestGuess
-    .replace(/\b(album cover|album|cover|sleeve|vinyl|lp|record|music|disc|cd)\b/gi, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-  // Try "Artist - Album" pattern
-  const dashMatch = cleanedGuess.match(/^(.+?)\s*[-–—]\s*(.+)$/);
-  if (dashMatch) {
-    artist = dashMatch[1].trim();
-    album = dashMatch[2].trim();
+  // Strategy 1: combined product titles ("Artist - Album - Vinyl") beat guess word-order
+  for (const entity of entities) {
+    const parsed = parseCombinedEntity(entity.description);
+    if (parsed) {
+      artist = parsed.artist;
+      album = parsed.album;
+      console.log(`[Vision] Parsed combined entity: ${artist} - ${album} ("${entity.description}")`);
+      break;
+    }
   }
 
-  // Try "Album by Artist" pattern
+  const cleanedGuess = stripFormatNoise(bestGuess);
+
+  // Strategy 2: "Artist - Album" or "Album by Artist" in the best guess
+  if (!artist) {
+    const dashMatch = cleanedGuess.match(/^(.+?)\s*[-–—]\s*(.+)$/);
+    if (dashMatch) {
+      artist = dashMatch[1].trim();
+      album = dashMatch[2].trim();
+    }
+  }
+
   if (!artist) {
     const byMatch = cleanedGuess.match(/^(.+?)\s+by\s+(.+)$/i);
     if (byMatch) {
@@ -160,38 +234,50 @@ function extractVinylInfoFromWebDetection(webDetection) {
     }
   }
 
-  // Strategy 2: Match entities against the cleaned best guess
-  // If best guess is "linkin park from zero" and entities contain "Linkin Park" and "From Zero",
-  // we can match them as artist and album respectively.
-  if (!artist && cleanedGuess && entities.length >= 1) {
+  const atomicEntities = entities.filter(e => isAtomicName(e.description));
+
+  // Strategy 3: match atomic entities against the cleaned best guess
+  if (!artist && cleanedGuess && atomicEntities.length >= 1) {
     const guessLower = cleanedGuess.toLowerCase();
-    const matchedEntities = entities.filter(e =>
+    const matchedEntities = atomicEntities.filter(e =>
       guessLower.includes(e.description.toLowerCase())
     );
 
     if (matchedEntities.length >= 2) {
-      // Sort matched entities by position in the best guess (first occurrence = artist usually)
       matchedEntities.sort((a, b) =>
         guessLower.indexOf(a.description.toLowerCase()) - guessLower.indexOf(b.description.toLowerCase())
       );
       artist = matchedEntities[0].description;
       album = matchedEntities[1].description;
     } else if (matchedEntities.length === 1) {
-      // Single match — could be artist; try to extract album from what's left of best guess
       artist = matchedEntities[0].description;
-      const leftover = cleanedGuess
-        .replace(new RegExp(artist, 'i'), '')
-        .trim();
+      const leftover = stripFormatNoise(
+        cleanedGuess.replace(new RegExp(artist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i'), '')
+      );
       if (leftover) album = leftover;
     }
   }
 
-  // Strategy 3: Fallback to top 2 entities (only if strategies 1 and 2 failed)
-  if (!artist && entities.length >= 2) {
-    artist = entities[0].description;
-    album = entities[1].description;
-  } else if (!artist && entities.length === 1) {
-    artist = entities[0].description;
+  // Strategy 4: fallback to top 2 atomic entities
+  if (!artist && atomicEntities.length >= 2) {
+    artist = atomicEntities[0].description;
+    album = atomicEntities[1].description;
+  } else if (!artist && atomicEntities.length === 1) {
+    artist = atomicEntities[0].description;
+  }
+
+  // If guess-order swapped artist/album, a combined entity can correct it
+  if (artist && album) {
+    for (const entity of entities) {
+      const parsed = parseCombinedEntity(entity.description);
+      if (!parsed) continue;
+      if (namesMatch(parsed.artist, album) && namesMatch(parsed.album, artist)) {
+        console.log(`[Vision] Correcting swapped artist/album using "${entity.description}"`);
+        artist = parsed.artist;
+        album = parsed.album;
+        break;
+      }
+    }
   }
 
   // Try to find a year
