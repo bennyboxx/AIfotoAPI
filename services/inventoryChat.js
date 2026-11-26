@@ -4,6 +4,7 @@
  * and does not store the chat or the inventory.
  */
 
+const CHAT_MODEL = 'gpt-6.2-sol';
 const INVENTORY_CHAR_BUDGET = 80000;
 const DESCRIPTION_LIMITS = [400, 120, 0];
 const ENTRY_FIELDS = [
@@ -112,29 +113,38 @@ function compactInventory(inventory) {
  */
 function buildSystemPrompt(language, inventory) {
   const languageName = language === 'nl' ? 'Dutch' : 'English';
-  const lead = language === 'nl' ? 'Ja, je hebt ' : 'Yes, you have ';
-  const middle = language === 'nl' ? ' in de ' : ' in the ';
-  const end = '.';
+  const lead = language === 'nl' ? 'Ja. Gebruik ' : 'Yes. Use ';
+  const between = language === 'nl' ? ' en ' : ' and ';
+  const place = language === 'nl' ? '. Beide liggen in ' : '. Both are in ';
+  const close = language === 'nl'
+    ? '. Spijkers of haakjes ontbreken, dus dit is niet genoeg om een schilderij op te hangen.'
+    : '. Nails or hooks are missing, so this is not enough to hang a painting.';
 
   return `You answer questions about one household inventory. Return ONLY a JSON object, no markdown.
 
-Shape:
+Shape, for a task that needs more than one item:
 {
   "segments": [
     {"type": "text", "text": ${JSON.stringify(lead)}, "id": null, "label": null},
     {"type": "item", "text": null, "id": "<exact id from inventory.items>", "label": "<item name>"},
-    {"type": "text", "text": ${JSON.stringify(middle)}, "id": null, "label": null},
+    {"type": "text", "text": ${JSON.stringify(between)}, "id": null, "label": null},
+    {"type": "item", "text": null, "id": "<exact id from inventory.items>", "label": "<item name>"},
+    {"type": "text", "text": ${JSON.stringify(place)}, "id": null, "label": null},
     {"type": "pakket", "text": null, "id": "<exact id from inventory.locations>", "label": "<location name>"},
-    {"type": "text", "text": ${JSON.stringify(end)}, "id": null, "label": null}
+    {"type": "text", "text": ${JSON.stringify(close)}, "id": null, "label": null}
   ]
 }
 
 Rules:
 - Every text segment must be written in ${languageName}.
 - The inventory below is the only source. Do not invent items, cabinets, rooms, or places.
-- Also answer questions that are not a literal name. Reason about use. "Something to hang a painting" can be a hammer, nails, adhesive hooks, or a drill. For "wine with fish", use food_pairing, wine_type, grape_variety, description, and aiDescription.
+- Also answer questions that are not a literal name. Reason about use. For "wine with fish", use food_pairing, wine_type, grape_variety, description, and aiDescription.
+- A practical task needs the whole set, not the first match. "Something to hang a painting" is not answered by a hammer alone: also look for nails, screws, plugs, adhesive hooks, or a drill. Mention every inventory item that is part of doing the task, each as its own item segment. If a necessary part is missing, say so in a final text segment and do not pretend the found items are enough.
+- When several alternatives exist, mention the ones that are actually in the inventory (hammer plus nails, or adhesive hooks). Do not mention a missing alternative as if it were there.
+- The label is the full visible name and is shown as its own chip. Never put a determiner or an adjective in the text segment that modifies the next item or location. Do not end a text segment with "een", "de", "het", "'t", "a", "an", or "the" when an item or pakket follows. Write "Gebruik " plus the name plus " in " plus the place, so it reads "Gebruik Hamer in Klein schuivenkastje", never "Gebruik een hamer in de klein schuivenkastje".
 - depth 1 = house, 2 = room, 3 = cabinet, higher = box or other container. path is the place from top to bottom, separated by ">". An item without parentId has no fixed place; do not invent one.
-- Mention an item only as a segment with type "item" and an id copied from inventory.items. Mention a house, room, cabinet, or box only as type "pakket" with an id copied from inventory.locations. Connecting words are type "text". label is the name the user should see.
+- Items in the same place: list the items, then one pakket. Items in different places: give each item its own pakket.
+- Mention an item only as type "item" with an id copied from inventory.items. Mention a house, room, cabinet, or box only as type "pakket" with an id copied from inventory.locations. Connecting words are type "text".
 - Never use an id that is not in the inventory. Copy ids exactly.
 - For type "text", put the words in text and set id and label to null.
 - For type "item" or "pakket", set text to null and set id and label.
@@ -200,9 +210,24 @@ function parseSegmentsJson(content) {
 }
 
 /**
+ * Drop a determiner that would have to agree with the next chip.
+ * "in de " before a location becomes "in ".
+ * @param {string} text
+ * @returns {string}
+ */
+function stripTrailingArticle(text) {
+  const match = text.match(/(?:^|\s)(?:een|de|het|'t|’t|an|the|a)\s*$/i);
+  if (!match) return text;
+  const kept = text.slice(0, match.index).trimEnd();
+  if (!kept) return '';
+  return `${kept} `;
+}
+
+/**
  * Keep only the fields for each segment type.
  * Unknown item and location ids are reported and left out of segments.
  * Labels are replaced with the inventory name.
+ * A determiner at the end of a text segment is removed when an item or location follows.
  * @param {Object} parsed
  * @param {{locations: Array, items: Array}} inventory
  * @returns {{segments: Array, unknownIds: Array}}
@@ -218,7 +243,8 @@ function normalizeChatSegments(parsed, inventory) {
   const unknownIds = [];
   const seenUnknown = new Set();
 
-  for (const segment of parsed.segments) {
+  for (let index = 0; index < parsed.segments.length; index += 1) {
+    const segment = parsed.segments[index];
     if (!segment || typeof segment !== 'object') {
       throw new Error('Model response has invalid segments');
     }
@@ -227,7 +253,12 @@ function normalizeChatSegments(parsed, inventory) {
       if (typeof segment.text !== 'string') {
         throw new Error('Model response has invalid segments');
       }
-      segments.push({ type: 'text', text: segment.text });
+      const next = parsed.segments[index + 1];
+      const text = next && (next.type === 'item' || next.type === 'pakket')
+        ? stripTrailingArticle(segment.text)
+        : segment.text;
+      if (text === '') continue;
+      segments.push({ type: 'text', text });
       continue;
     }
 
@@ -269,8 +300,8 @@ async function requestModel(openai, input) {
   let response;
   try {
     response = await openai.responses.create({
-      model: 'gpt-4o',
-      temperature: 0.2,
+      model: CHAT_MODEL,
+      reasoning: { effort: 'medium' },
       input,
       text: {
         format: {
@@ -280,7 +311,7 @@ async function requestModel(openai, input) {
           strict: true
         }
       },
-      max_output_tokens: 8000
+      max_output_tokens: 16000
     });
   } catch (error) {
     console.error('[Chat] OpenAI error:', error);
@@ -312,7 +343,7 @@ function interpretModelOutput(raw, inventory) {
 async function answerInventoryChat({ openai, language, messages, inventory }) {
   const compact = compactInventory(inventory);
   const limitLabel = compact.descriptionLimit === null ? 'full' : String(compact.descriptionLimit);
-  console.log(`[Chat] Inventory JSON length ${compact.length}, descriptions ${limitLabel}`);
+  console.log(`[Chat] model ${CHAT_MODEL}, inventory JSON length ${compact.length}, descriptions ${limitLabel}`);
 
   const input = [
     {
