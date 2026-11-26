@@ -147,8 +147,7 @@ async function searchVinyl(artist, album, releaseYear = null) {
         console.log(`[Discogs] Found ${simpleData.results?.length || 0} results (simple search)`);
         
         if (simpleData.results && simpleData.results.length > 0) {
-          // Use simple search results
-          const topResult = simpleData.results[0];
+          const topResult = selectBestVinylResult(simpleData.results);
           console.log(`[Discogs] Top result: ${topResult.title} (ID: ${topResult.id})`);
           
           const detailedData = await getDetailedRelease(topResult.id, consumerKey, consumerSecret);
@@ -165,8 +164,7 @@ async function searchVinyl(artist, album, releaseYear = null) {
       return null;
     }
 
-    // Get the first (best) match
-    const topResult = data.results[0];
+    const topResult = selectBestVinylResult(data.results);
     console.log(`[Discogs] Top result: ${topResult.title} (ID: ${topResult.id})`);
 
     // Get detailed information about the release
@@ -183,6 +181,48 @@ async function searchVinyl(artist, album, releaseYear = null) {
     console.error('[Discogs] Search error:', error.message);
     return null;
   }
+}
+
+/**
+ * Discogs search ranking is not "most likely copy of this cover".
+ * results[0] is often a scarce limited reissue. Prefer a common LP album
+ * pressing (high community.have) and downrank box sets / promos / singles.
+ * @param {Array<Object>} results
+ * @returns {Object|null}
+ */
+function selectBestVinylResult(results) {
+  if (!Array.isArray(results) || results.length === 0) return null;
+
+  const scored = results.map(result => {
+    const format = (result.format || []).map(f => String(f).toLowerCase());
+    const formatText = format.join(' ');
+    let score = result.community?.have || 0;
+
+    if (format.includes('lp') || format.includes('album')) score += 5000;
+    if (format.includes('vinyl')) score += 1000;
+
+    if (formatText.includes('box set')) score -= 50000;
+    if (formatText.includes('compilation')) score -= 20000;
+    if (formatText.includes('promo')) score -= 20000;
+    if (formatText.includes('unofficial')) score -= 30000;
+    if (formatText.includes('test pressing')) score -= 20000;
+    if (/\bsingle\b/.test(formatText)) score -= 10000;
+    if (formatText.includes('limited edition')) score -= 3000;
+    if (formatText.includes('deluxe')) score -= 3000;
+    if (formatText.includes('picture disc')) score -= 5000;
+
+    return { result, score };
+  });
+
+  scored.sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  if (best && best.result !== results[0]) {
+    console.log(
+      `[Discogs] Ranked ${best.result.id} above search hit ${results[0].id} ` +
+      `(have=${best.result.community?.have || 0}, score=${best.score})`
+    );
+  }
+  return best.result;
 }
 
 /**
@@ -541,7 +581,7 @@ async function enrichVinylItem(item) {
       item.collector_details.album = null;
       item.collector_details.release_year = null;
     }
-    // Never send follow-up questions for vinyl (catalog number / barcode)
+    // Strip GPT-4o vinyl questions — catalog number / barcode come from us
     item.followup_questions = [];
 
     let artist = null;
@@ -590,16 +630,16 @@ async function enrichVinylItem(item) {
       }
     }
 
-    // --- VISION FAILED: return without Discogs data, no follow-up questions ---
+    // --- VISION FAILED: ask the user for catalog number / barcode ---
     if (!artist && !album) {
-      console.log('[Discogs] Vision could not identify the vinyl');
+      console.log('[Discogs] Vision could not identify the vinyl — asking user for catalog number / barcode');
 
       return {
         ...item,
         collector_category: 'vinyl',
         collector_data: null,
-        collector_warning: 'Could not identify vinyl from image',
-        followup_questions: [],
+        collector_warning: 'Could not identify vinyl from image. Please provide catalog number or barcode.',
+        followup_questions: buildVinylFallbackQuestions(item),
         identification_source: 'none',
         _base64Image: undefined
       };
@@ -611,24 +651,32 @@ async function enrichVinylItem(item) {
     const discogsData = await searchVinyl(artist, album, releaseYear);
 
     if (!discogsData) {
-      console.log('[Discogs] No Discogs data found for vinyl');
+      console.log('[Discogs] No Discogs data found for vinyl — asking user for catalog number / barcode');
       return {
         ...item,
         collector_category: 'vinyl',
         collector_data: null,
-        collector_warning: 'Vinyl not found on Discogs',
+        collector_details: {
+          ...(item.collector_details || {}),
+          artist,
+          album,
+          release_year: releaseYear
+        },
+        collector_warning: 'Vinyl not found on Discogs. Please provide catalog number or barcode.',
         identification_source: source,
-        followup_questions: [],
+        followup_questions: buildVinylFallbackQuestions(item),
         _base64Image: undefined
       };
     }
 
+    // Cover-only match is an estimated pressing. Catalog number / barcode pin the exact release.
     const enrichedItem = applyCollectorDataToItem(item, discogsData);
     return {
       ...enrichedItem,
       collector_category: 'vinyl',
       collector_data: discogsData,
       identification_source: source,
+      followup_questions: buildVinylFallbackQuestions(item, { priority: 'medium' }),
       _base64Image: undefined
     };
 
@@ -639,7 +687,7 @@ async function enrichVinylItem(item) {
       collector_category: 'vinyl',
       collector_data: null,
       collector_warning: `Discogs API error: ${error.message}`,
-      followup_questions: [],
+      followup_questions: buildVinylFallbackQuestions(item),
       _base64Image: undefined
     };
   }
@@ -701,6 +749,38 @@ function applyCollectorDataToItem(item, discogsData) {
     tags,
     estimated_value: estimatedValue
   };
+}
+
+/**
+ * Build fallback followup questions when vinyl could not be identified,
+ * or when the pressing is only estimated from the cover.
+ * @param {Object} item
+ * @param {{ priority?: 'high'|'medium'|'low' }} [options]
+ * @returns {Array}
+ */
+function buildVinylFallbackQuestions(item, { priority = 'high' } = {}) {
+  const existing = item.followup_questions || [];
+  const existingFields = new Set(existing.map(q => q.field));
+
+  const fallback = [];
+
+  if (!existingFields.has('catalog_number')) {
+    fallback.push({
+      field: 'catalog_number',
+      question: 'What is the catalog number on the record label or spine? (e.g. CBS 85224)',
+      priority
+    });
+  }
+
+  if (!existingFields.has('barcode')) {
+    fallback.push({
+      field: 'barcode',
+      question: 'Is there a barcode on the sleeve? Please enter the number below it.',
+      priority
+    });
+  }
+
+  return [...existing, ...fallback];
 }
 
 module.exports = {

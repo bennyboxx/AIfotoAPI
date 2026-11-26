@@ -14,6 +14,7 @@ const { enrichBookWithExtraInfo } = require('./services/booksService');
 const { enrichPokemonWithExtraInfo } = require('./services/pokemonService');
 const { enrichArtworkWithExtraInfo } = require('./services/artService');
 const { registerAssistantWebhook } = require('./services/assistantWebhook');
+const { answerInventoryChat } = require('./services/inventoryChat');
 
 // Initialize Express app
 const app = express();
@@ -977,6 +978,76 @@ app.post('/process-single', verifyFirebaseToken, async (req, res) => {
 });
 
 /**
+ * POST /chat - Answer a question about the inventory sent in the request.
+ * Does not read Firestore and does not store the chat or the inventory.
+ * Body: { "user_id": "string", "language": "nl"|"en", "messages": [{"role": "user"|"assistant", "text": "string"}], "inventory": { "locations": [], "items": [] } }
+ * Headers: Authorization: Bearer <Firebase_ID_Token>
+ */
+app.post('/chat', verifyFirebaseToken, async (req, res) => {
+  try {
+    const { user_id, language, messages, inventory } = req.body || {};
+
+    if (!user_id || language === undefined || language === null || !messages || !inventory) {
+      return res.status(400).json({
+        error: 'Missing required fields: user_id, language, messages, and inventory are required'
+      });
+    }
+
+    if (req.user.uid !== user_id) {
+      return res.status(403).json({
+        error: 'User ID does not match authenticated user'
+      });
+    }
+
+    if (language !== 'nl' && language !== 'en') {
+      return res.status(400).json({
+        error: 'language must be "nl" or "en"'
+      });
+    }
+
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({
+        error: 'messages must be a non-empty array'
+      });
+    }
+
+    const invalidMessage = messages.some((message) => (
+      !message ||
+      typeof message !== 'object' ||
+      (message.role !== 'user' && message.role !== 'assistant') ||
+      typeof message.text !== 'string'
+    ));
+    if (invalidMessage) {
+      return res.status(400).json({
+        error: 'Each message must have role "user" or "assistant" and a string text'
+      });
+    }
+
+    if (!Array.isArray(inventory.locations) || !Array.isArray(inventory.items)) {
+      return res.status(400).json({
+        error: 'inventory.locations and inventory.items must be arrays'
+      });
+    }
+
+    console.log(`[Chat] user ${user_id} language ${language} messages ${messages.length} items ${inventory.items.length} locations ${inventory.locations.length}`);
+
+    const result = await answerInventoryChat({
+      openai,
+      language,
+      messages,
+      inventory
+    });
+
+    return res.json({ segments: result.segments });
+  } catch (error) {
+    console.error('Error in /chat:', error);
+    return res.status(500).json({
+      error: error.message || 'Failed to generate chat response'
+    });
+  }
+});
+
+/**
  * POST /enrich - Re-enrich an item using extra info provided by the user (follow-up)
  * Body: { "user_id": "string", "item_type": "wine"|"vinyl"|"book"|"pokemon"|"art", "collector_details": {}, "extra_info": { "catalog_number": "CBS 85224", "isbn": "9780...", "card_number": "4/102", ... } }
  * Headers: Authorization: Bearer <Firebase_ID_Token>
@@ -1069,6 +1140,7 @@ app.get('/', (req, res) => {
       'POST /assistant/webhook': 'Google Assistant Actions Builder webhook',
       'POST /process': 'Process image and detect all household items',
       'POST /process-single': 'Process image and analyze a specific item',
+      'POST /chat': 'Answer a question about the inventory sent in the request',
       'POST /enrich': 'Re-enrich item with user-provided extra info (catalog number, barcode, etc.)',
       'GET /health': 'Health check',
       'GET /test-openai': 'Test OpenAI API connection'

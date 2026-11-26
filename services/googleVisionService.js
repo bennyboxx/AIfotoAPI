@@ -76,7 +76,10 @@ const GENERIC_MUSIC_TERMS = new Set([
   'phonograph record', 'music', 'song', 'single', 'ep', 'extended play',
   'compact disc', 'cd', 'disc', 'dvd',
   'pop music', 'rock music', 'rock', 'pop', 'hip hop music',
-  'musician', 'band', 'artist', 'song writer'
+  'nu metal', 'alternative metal', 'alternative rock', 'rap rock',
+  'musician', 'band', 'artist', 'song writer',
+  'deezer', 'spotify', 'youtube', 'itunes', 'tidal', 'soundcloud',
+  'pandora', 'bandcamp', 'apple music', 'amazon music'
 ]);
 
 const FORMAT_TOKEN = 'vinyl|vinilo|vinile|vinyle|lp|record|album|cd|disc|ep|single';
@@ -84,6 +87,7 @@ const FORMAT_STRIP_RE = new RegExp(
   `\\b(album cover|albumcover|cover|sleeve|phonograph record|music|${FORMAT_TOKEN})\\b`,
   'gi'
 );
+const PLATFORM_STRIP_RE = /\b(deezer|spotify|youtube|itunes|tidal|soundcloud|pandora|bandcamp|apple music|amazon music)\b/gi;
 
 /**
  * Check if a term is a generic music-related term (not an actual artist/album).
@@ -96,6 +100,7 @@ function isGenericTerm(term) {
 function stripFormatNoise(text) {
   if (!text) return '';
   return text
+    .replace(PLATFORM_STRIP_RE, ' ')
     .replace(FORMAT_STRIP_RE, ' ')
     .replace(/\[.*?\]/g, ' ')
     .replace(/\([^)]*\)/g, ' ')
@@ -107,6 +112,7 @@ function stripFormatNoise(text) {
 /**
  * Shop/Discogs-style titles are a stronger signal than best-guess word order.
  * "Linkin Park - Meteora - Vinyl"
+ * "Linkin Park - Hybrid Theory (LP Vinyl)"
  * "Meteora [Gold/Red Splatter VINYL] (LP) - Linkin Park"
  */
 function parseCombinedEntity(text) {
@@ -129,9 +135,22 @@ function parseCombinedEntity(text) {
     const left = lastDash[1];
     const right = lastDash[2];
     const formatRe = new RegExp(`\\b(?:${FORMAT_TOKEN})\\b`, 'i');
-    if (formatRe.test(left) && !formatRe.test(right)) {
+    const leftHasFormat = formatRe.test(left);
+    const rightHasFormat = formatRe.test(right);
+
+    // "Meteora [Gold/Red Splatter VINYL] (LP) - Linkin Park"
+    if (leftHasFormat && !rightHasFormat) {
       const album = stripFormatNoise(left);
       const artist = stripFormatNoise(right);
+      if (artist && album && !isGenericTerm(artist) && !isGenericTerm(album)) {
+        return { artist, album };
+      }
+    }
+
+    // "Linkin Park - Hybrid Theory (LP Vinyl)" and "Linkin Park - Hybrid Theory"
+    if (!leftHasFormat) {
+      const artist = stripFormatNoise(left);
+      const album = stripFormatNoise(right);
       if (artist && album && !isGenericTerm(artist) && !isGenericTerm(album)) {
         return { artist, album };
       }
