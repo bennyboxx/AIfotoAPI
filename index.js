@@ -984,6 +984,8 @@ app.post('/process-single', verifyFirebaseToken, async (req, res) => {
  * Headers: Authorization: Bearer <Firebase_ID_Token>
  */
 app.post('/chat', verifyFirebaseToken, async (req, res) => {
+  const startTime = Date.now();
+
   try {
     const { user_id, language, messages, inventory } = req.body || {};
 
@@ -1038,7 +1040,12 @@ app.post('/chat', verifyFirebaseToken, async (req, res) => {
       inventory
     });
 
-    return res.json({ segments: result.segments });
+    return res.json({
+      segments: result.segments,
+      model: result.model,
+      token_usage: result.token_usage,
+      processing_time: (Date.now() - startTime) / 1000
+    });
   } catch (error) {
     console.error('Error in /chat:', error);
     return res.status(500).json({

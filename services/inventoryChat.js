@@ -292,9 +292,48 @@ function normalizeChatSegments(parsed, inventory) {
 }
 
 /**
+ * Same field names as the photo endpoints, plus reasoning and cache counts.
+ * @param {Object} response
+ * @returns {Object}
+ */
+function readTokenUsage(response) {
+  const usage = response?.usage || {};
+  const inputTokens = usage.input_tokens || usage.prompt_tokens || 0;
+  const outputTokens = usage.output_tokens || usage.completion_tokens || 0;
+  const totalTokens = usage.total_tokens || (inputTokens + outputTokens);
+
+  return {
+    prompt_tokens: inputTokens,
+    completion_tokens: outputTokens,
+    total_tokens: totalTokens,
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    reasoning_tokens: usage.output_tokens_details?.reasoning_tokens || 0,
+    cached_tokens: usage.input_tokens_details?.cached_tokens || 0
+  };
+}
+
+/**
+ * @param {Object} left
+ * @param {Object} right
+ * @returns {Object}
+ */
+function addTokenUsage(left, right) {
+  return {
+    prompt_tokens: left.prompt_tokens + right.prompt_tokens,
+    completion_tokens: left.completion_tokens + right.completion_tokens,
+    total_tokens: left.total_tokens + right.total_tokens,
+    input_tokens: left.input_tokens + right.input_tokens,
+    output_tokens: left.output_tokens + right.output_tokens,
+    reasoning_tokens: left.reasoning_tokens + right.reasoning_tokens,
+    cached_tokens: left.cached_tokens + right.cached_tokens
+  };
+}
+
+/**
  * @param {Object} openai
  * @param {Array} input
- * @returns {Promise<string>}
+ * @returns {Promise<{text: string, usage: Object}>}
  */
 async function requestModel(openai, input) {
   let response;
@@ -318,7 +357,12 @@ async function requestModel(openai, input) {
     throw new Error('Failed to generate chat response');
   }
 
-  return response.output_text || '';
+  const usage = readTokenUsage(response);
+  console.log('[Chat] Token usage:', usage);
+  return {
+    text: response.output_text || '',
+    usage
+  };
 }
 
 /**
@@ -338,7 +382,7 @@ function interpretModelOutput(raw, inventory) {
 /**
  * Ask the inventory model and return cleaned segments.
  * @param {{openai: Object, language: string, messages: Array, inventory: Object}} params
- * @returns {Promise<{segments: Array}>}
+ * @returns {Promise<{segments: Array, model: string, token_usage: Object}>}
  */
 async function answerInventoryChat({ openai, language, messages, inventory }) {
   const compact = compactInventory(inventory);
@@ -356,26 +400,34 @@ async function answerInventoryChat({ openai, language, messages, inventory }) {
     }))
   ];
 
-  const firstRaw = await requestModel(openai, input);
-  const first = interpretModelOutput(firstRaw, inventory);
+  const firstResponse = await requestModel(openai, input);
+  const first = interpretModelOutput(firstResponse.text, inventory);
 
   if (first.unknownIds.length === 0) {
-    return { segments: first.segments };
+    return {
+      segments: first.segments,
+      model: CHAT_MODEL,
+      token_usage: firstResponse.usage
+    };
   }
 
   console.warn('[Chat] Retrying after unknown ids:', first.unknownIds);
-  const secondRaw = await requestModel(openai, [
+  const secondResponse = await requestModel(openai, [
     ...input,
-    { role: 'assistant', content: firstRaw },
+    { role: 'assistant', content: firstResponse.text },
     { role: 'user', content: buildRetryMessage(first.unknownIds) }
   ]);
-  const second = interpretModelOutput(secondRaw, inventory);
+  const second = interpretModelOutput(secondResponse.text, inventory);
 
   if (second.unknownIds.length > 0) {
     throw new Error('Model response used ids that are not in the inventory');
   }
 
-  return { segments: second.segments };
+  return {
+    segments: second.segments,
+    model: CHAT_MODEL,
+    token_usage: addTokenUsage(firstResponse.usage, secondResponse.usage)
+  };
 }
 
 module.exports = {
