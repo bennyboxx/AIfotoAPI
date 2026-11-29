@@ -4,7 +4,7 @@
  * and does not store the chat or the inventory.
  */
 
-const CHAT_MODEL = 'gpt-6.2-luna';
+const CHAT_MODEL = 'gpt-6-luna';
 const ENTRY_FIELDS = [
   'id',
   'name',
@@ -321,6 +321,25 @@ function toChatInput(messages) {
 }
 
 /**
+ * Keep the provider reason and strip any key material.
+ * @param {Error} error
+ * @returns {string}
+ */
+function chatErrorMessage(error) {
+  if (error?.code === 'invalid_api_key' || error?.error?.code === 'invalid_api_key') {
+    return 'Incorrect API key';
+  }
+
+  const apiMessage = error?.error?.message || error?.message || '';
+  if (typeof apiMessage === 'string' && apiMessage.trim()) {
+    const withoutSecrets = apiMessage.replace(/sk-[A-Za-z0-9_-]+/g, '').trim();
+    if (withoutSecrets) return withoutSecrets;
+  }
+
+  return 'Failed to generate chat response';
+}
+
+/**
  * @param {Object} openai
  * @param {{model: string, reasoningEffort: string, input: Array, schemaName: string, schema: Object, maxOutputTokens: number, cacheCatalog: boolean}} options
  * @returns {Promise<{text: string, usage: Object}>}
@@ -346,7 +365,7 @@ async function requestModel(openai, options) {
     response = await openai.responses.create(body);
   } catch (error) {
     console.error('[Chat] OpenAI error:', error);
-    throw new Error('Failed to generate chat response');
+    throw new Error(chatErrorMessage(error));
   }
 
   const usage = readTokenUsage(response);
