@@ -4,52 +4,18 @@
  * and does not store the chat or the inventory.
  */
 
-const CHAT_MODEL = 'gpt-6.2-sol';
-const SELECTOR_MODEL = 'gpt-6-luna';
-const INVENTORY_CHAR_BUDGET = 80000;
-const SLIM_DIRECT_SOL_CHARS = 20000;
-const ANSWER_DESCRIPTION_LIMIT = 400;
-const DESCRIPTION_LIMITS = [400, 120, 0];
-const SLIM_FIELDS = [
-  'id',
-  'name',
-  'parentId',
-  'depth',
-  'path',
-  'quantity',
-  'tags',
-  'collectorCategory',
-  'collectorData'
-];
+const CHAT_MODEL = 'gpt-6.2-luna';
 const ENTRY_FIELDS = [
   'id',
   'name',
   'parentId',
   'depth',
   'path',
-  'description',
-  'aiDescription',
   'quantity',
   'tags',
   'collectorCategory',
   'collectorData'
 ];
-
-const SELECTION_SCHEMA = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['item_ids', 'location_ids'],
-  properties: {
-    item_ids: {
-      type: 'array',
-      items: { type: 'string' }
-    },
-    location_ids: {
-      type: 'array',
-      items: { type: 'string' }
-    }
-  }
-};
 
 const SEGMENT_SCHEMA = {
   type: 'object',
@@ -74,185 +40,33 @@ const SEGMENT_SCHEMA = {
 };
 
 /**
- * Copy one inventory entry, optionally capping or dropping long descriptions.
+ * Copy the inventory fields the model is allowed to see.
  * @param {Object} entry
- * @param {number|null} descriptionLimit - null keeps full text, 0 drops description fields
  * @returns {Object}
  */
-function copyFields(entry, fields, descriptionLimit) {
+function copyEntry(entry) {
   if (!entry || typeof entry !== 'object') {
     return {};
   }
 
   const copy = {};
-  for (const key of fields) {
-    if (entry[key] === undefined) continue;
-
-    if (key === 'description' || key === 'aiDescription') {
-      if (descriptionLimit === 0) continue;
-      if (typeof entry[key] === 'string' && descriptionLimit != null && entry[key].length > descriptionLimit) {
-        copy[key] = entry[key].slice(0, descriptionLimit);
-      } else {
-        copy[key] = entry[key];
-      }
-      continue;
-    }
-
-    copy[key] = entry[key];
+  for (const key of ENTRY_FIELDS) {
+    if (entry[key] !== undefined) copy[key] = entry[key];
   }
-
   return copy;
 }
 
 /**
- * Copy one inventory entry, optionally capping or dropping long descriptions.
- * @param {Object} entry
- * @param {number|null} descriptionLimit - null keeps full text, 0 drops description fields
- * @returns {Object}
- */
-function copyEntry(entry, descriptionLimit) {
-  return copyFields(entry, ENTRY_FIELDS, descriptionLimit);
-}
-
-/**
- * Build a compact inventory for the model.
- * Structural fields stay intact. Descriptions are shortened only when the
- * JSON is larger than the character budget.
- * @param {{locations: Array, items: Array}} inventory
- * @returns {{locations: Array, items: Array, descriptionLimit: number|null}}
- */
-function compactInventory(inventory) {
-  const locations = Array.isArray(inventory.locations) ? inventory.locations : [];
-  const items = Array.isArray(inventory.items) ? inventory.items : [];
-
-  const build = (descriptionLimit) => ({
-    locations: locations.map((location) => copyEntry(location, descriptionLimit)),
-    items: items.map((item) => copyEntry(item, descriptionLimit))
-  });
-
-  let descriptionLimit = null;
-  let compact = build(descriptionLimit);
-  let length = JSON.stringify(compact).length;
-
-  if (length > INVENTORY_CHAR_BUDGET) {
-    for (const limit of DESCRIPTION_LIMITS) {
-      descriptionLimit = limit;
-      compact = build(descriptionLimit);
-      length = JSON.stringify(compact).length;
-      if (length <= INVENTORY_CHAR_BUDGET) break;
-    }
-  }
-
-  return { ...compact, descriptionLimit, length };
-}
-
-/**
- * Catalog for the cheap selector. Descriptions stay out so the cached prefix stays small.
+ * Inventory sent to the model, without description or aiDescription.
  * @param {{locations: Array, items: Array}} inventory
  * @returns {{locations: Array, items: Array, length: number}}
  */
-function buildSlimCatalog(inventory) {
-  const locations = (Array.isArray(inventory.locations) ? inventory.locations : [])
-    .map((location) => copyFields(location, SLIM_FIELDS, 0));
-  const items = (Array.isArray(inventory.items) ? inventory.items : [])
-    .map((item) => copyFields(item, SLIM_FIELDS, 0));
-  const catalog = { locations, items };
+function compactInventory(inventory) {
+  const locations = (Array.isArray(inventory.locations) ? inventory.locations : []).map(copyEntry);
+  const items = (Array.isArray(inventory.items) ? inventory.items : []).map(copyEntry);
+  const compact = { locations, items };
 
-  return { ...catalog, length: JSON.stringify(catalog).length };
-}
-
-/**
- * @param {{locations: Array, items: Array}} catalog
- * @returns {string}
- */
-function buildSelectorPrompt(catalog) {
-  return `You select ids from one household inventory that could answer the conversation. Return ONLY a JSON object, no markdown.
-
-{ "item_ids": ["<id from catalog.items>"], "location_ids": ["<id from catalog.locations>"] }
-
-Rules:
-- The catalog is the only source. Copy ids exactly. Never invent an id.
-- Select broadly. A task needs every part, not the first match. "Something to hang a painting" includes a hammer, nails, screws, plugs, adhesive hooks, and a drill when a name, tag, or collectorData fits. "Wine with fish" uses food_pairing, wine_type, and grape_variety.
-- Also include the location ids of the selected items when those locations are in the catalog.
-- If nothing fits, return empty arrays.
-- Do not write the answer the user will read. Return ids only.
-
-Catalog:
-${JSON.stringify({ locations: catalog.locations, items: catalog.items })}`;
-}
-
-/**
- * Walk parentId links and keep every location already on the chain.
- * @param {string|number|null|undefined} startParentId
- * @param {Map<string, Object>} locationsById
- * @param {Set<string>} chosenLocationIds
- */
-function addLocationChain(startParentId, locationsById, chosenLocationIds) {
-  let parentId = startParentId;
-  const seen = new Set();
-
-  while (parentId !== undefined && parentId !== null && parentId !== '' && !seen.has(String(parentId))) {
-    const location = locationsById.get(String(parentId));
-    if (!location) break;
-    seen.add(String(parentId));
-    chosenLocationIds.add(String(location.id));
-    parentId = location.parentId;
-  }
-}
-
-/**
- * Items Luna picked, their parent locations, and descriptions capped at 400 characters.
- * Unknown ids are left out. An empty selection stays empty.
- * @param {{locations: Array, items: Array}} inventory
- * @param {{itemIds: Array, locationIds: Array}} selection
- * @returns {{locations: Array, items: Array}}
- */
-function buildAnswerInventory(inventory, selection) {
-  const sourceItems = Array.isArray(inventory.items) ? inventory.items : [];
-  const sourceLocations = Array.isArray(inventory.locations) ? inventory.locations : [];
-  const itemsById = indexById(sourceItems);
-  const locationsById = indexById(sourceLocations);
-  const chosenItemIds = new Set();
-  const chosenLocationIds = new Set();
-
-  for (const id of selection.itemIds || []) {
-    const item = itemsById.get(String(id));
-    if (!item) continue;
-    chosenItemIds.add(String(item.id));
-    addLocationChain(item.parentId, locationsById, chosenLocationIds);
-  }
-
-  for (const id of selection.locationIds || []) {
-    const location = locationsById.get(String(id));
-    if (!location) continue;
-    chosenLocationIds.add(String(location.id));
-    addLocationChain(location.parentId, locationsById, chosenLocationIds);
-  }
-
-  return {
-    locations: sourceLocations
-      .filter((location) => location && chosenLocationIds.has(String(location.id)))
-      .map((location) => copyEntry(location, ANSWER_DESCRIPTION_LIMIT)),
-    items: sourceItems
-      .filter((item) => item && chosenItemIds.has(String(item.id)))
-      .map((item) => copyEntry(item, ANSWER_DESCRIPTION_LIMIT))
-  };
-}
-
-/**
- * @param {string} raw
- * @returns {{itemIds: Array, locationIds: Array}}
- */
-function parseSelection(raw) {
-  const parsed = parseSegmentsJson(raw);
-  if (!parsed || !Array.isArray(parsed.item_ids) || !Array.isArray(parsed.location_ids)) {
-    throw new Error('Model response is not valid JSON');
-  }
-
-  return {
-    itemIds: parsed.item_ids,
-    locationIds: parsed.location_ids
-  };
+  return { ...compact, length: JSON.stringify(compact).length };
 }
 
 /**
@@ -287,7 +101,7 @@ Shape, for a task that needs more than one item:
 Rules:
 - Every text segment must be written in ${languageName}.
 - The inventory below is the only source. Do not invent items, cabinets, rooms, or places.
-- Also answer questions that are not a literal name. Reason about use. For "wine with fish", use food_pairing, wine_type, grape_variety, description, and aiDescription.
+- Also answer questions that are not a literal name. Reason about use from name, tags, and collectorData. For "wine with fish", use food_pairing, wine_type, and grape_variety.
 - A practical task needs the whole set, not the first match. "Something to hang a painting" is not answered by a hammer alone: also look for nails, screws, plugs, adhesive hooks, or a drill. Mention every inventory item that is part of doing the task, each as its own item segment. If a necessary part is missing, say so in a final text segment and do not pretend the found items are enough.
 - When several alternatives exist, mention the ones that are actually in the inventory (hammer plus nails, or adhesive hooks). Do not mention a missing alternative as if it were there.
 - The label is the full visible name and is shown as its own chip. Never put a determiner or an adjective in the text segment that modifies the next item or location. Do not end a text segment with "een", "de", "het", "'t", "a", "an", or "the" when an item or pakket follows. Write "Gebruik " plus the name plus " in " plus the place, so it reads "Gebruik Hamer in Klein schuivenkastje", never "Gebruik een hamer in de klein schuivenkastje".
@@ -527,10 +341,6 @@ async function requestModel(openai, options) {
     max_output_tokens: options.maxOutputTokens
   };
 
-  if (options.cacheCatalog) {
-    body.prompt_cache_options = { mode: 'explicit', ttl: '12h' };
-  }
-
   let response;
   try {
     response = await openai.responses.create(body);
@@ -567,58 +377,26 @@ function interpretModelOutput(raw, inventory) {
  * @returns {Promise<{segments: Array, model: string, token_usage: Object}>}
  */
 async function answerInventoryChat({ openai, language, messages, inventory }) {
-  const slim = buildSlimCatalog(inventory);
-  const usages = [];
-  let answerInventory;
+  const compact = compactInventory(inventory);
+  console.log(`[Chat] model ${CHAT_MODEL}, inventory JSON length ${compact.length}`);
 
-  if (slim.length < SLIM_DIRECT_SOL_CHARS) {
-    const compact = compactInventory(inventory);
-    answerInventory = { locations: compact.locations, items: compact.items };
-    console.log(`[Chat] small inventory ${slim.length} chars, direct ${CHAT_MODEL}`);
-  } else {
-    console.log(`[Chat] selector ${SELECTOR_MODEL}, slim catalog ${slim.length} chars`);
-    const selectionResponse = await requestModel(openai, {
-      model: SELECTOR_MODEL,
-      reasoningEffort: 'low',
-      cacheCatalog: true,
-      schemaName: 'inventory_selection',
-      schema: SELECTION_SCHEMA,
-      maxOutputTokens: 8000,
-      input: [
-        {
-          role: 'developer',
-          content: [
-            {
-              type: 'input_text',
-              text: buildSelectorPrompt(slim),
-              prompt_cache_breakpoint: { mode: 'explicit', ttl: '12h' }
-            }
-          ]
-        },
-        ...toChatInput(messages)
-      ]
-    });
-    usages.push(selectionResponse.usage);
-    answerInventory = buildAnswerInventory(inventory, parseSelection(selectionResponse.text));
-    console.log(`[Chat] selected items ${answerInventory.items.length}, locations ${answerInventory.locations.length}`);
-  }
-
-  const solInput = [
+  const answerInventory = { locations: compact.locations, items: compact.items };
+  const input = [
     {
       role: 'system',
       content: buildSystemPrompt(language, answerInventory)
     },
     ...toChatInput(messages)
   ];
+  const usages = [];
 
   const firstResponse = await requestModel(openai, {
     model: CHAT_MODEL,
     reasoningEffort: 'medium',
-    cacheCatalog: false,
     schemaName: 'chat_segments',
     schema: SEGMENT_SCHEMA,
     maxOutputTokens: 16000,
-    input: solInput
+    input
   });
   usages.push(firstResponse.usage);
   const first = interpretModelOutput(firstResponse.text, answerInventory);
@@ -635,12 +413,11 @@ async function answerInventoryChat({ openai, language, messages, inventory }) {
   const secondResponse = await requestModel(openai, {
     model: CHAT_MODEL,
     reasoningEffort: 'medium',
-    cacheCatalog: false,
     schemaName: 'chat_segments',
     schema: SEGMENT_SCHEMA,
     maxOutputTokens: 16000,
     input: [
-      ...solInput,
+      ...input,
       { role: 'assistant', content: firstResponse.text },
       { role: 'user', content: buildRetryMessage(first.unknownIds) }
     ]
@@ -662,7 +439,5 @@ async function answerInventoryChat({ openai, language, messages, inventory }) {
 module.exports = {
   answerInventoryChat,
   compactInventory,
-  buildSlimCatalog,
-  buildAnswerInventory,
   normalizeChatSegments
 };
