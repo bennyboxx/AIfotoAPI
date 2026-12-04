@@ -327,10 +327,10 @@ function buildArtworkFallbackQuestions(item) {
  */
 async function enrichArtworkItem(item) {
   try {
-    // DEFENSIVE: ignore GPT-4o guesses — Vision handles art identification
+    // DEFENSIVE: ignore gpt-6-luna guesses — Vision handles art identification
     if (item.collector_details) {
       if (item.collector_details.artwork_title || item.collector_details.artwork_artist) {
-        console.log(`[Art] Ignoring GPT-4o artwork guess (${item.collector_details.artwork_artist} - ${item.collector_details.artwork_title}) — Vision handles identification`);
+        console.log(`[Art] Ignoring gpt-6-luna artwork guess (${item.collector_details.artwork_artist} - ${item.collector_details.artwork_title}) — Vision handles identification`);
       }
       item.collector_details.artwork_title = null;
       item.collector_details.artwork_artist = null;

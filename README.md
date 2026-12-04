@@ -5,9 +5,9 @@ Backend API voor de Flutter-app "Track My Home" die afbeeldingen verwerkt met Op
 ## 🚀 Features
 
 - **Firebase Authentication**: Verificatie van gebruikers via Firebase ID-tokens
-- **OpenAI Vision Integration**: Analyse van afbeeldingen met GPT-4o Vision
+- **OpenAI Vision Integration**: Analyse van afbeeldingen met gpt-6-luna
 - **Collector Items Support**: Automatische herkenning en verrijking van verzamelitems
-  - **Wine Integration**: Vivino search URL + GPT-4o wine details
+  - **Wine Integration**: Vivino search URL + gpt-6-luna wine details
   - **Vinyl Integration**: Discogs API + Google Vision reverse image search
   - **Book Integration**: Google Books API + Open Library (ISBN fallback)
   - **Pokémon TCG Integration**: pokemontcg.io (met TCGPlayer + CardMarket marktprijzen)
@@ -213,7 +213,7 @@ POST /process
 
 | Tag | Aliases | Enrichment API | Data |
 |-----|---------|----------------|------|
-| **wine** | wijn, vin, vino, wein | Vivino + GPT-4o | Rating, grape variety, region, food pairing |
+| **wine** | wijn, vin, vino, wein | Vivino + gpt-6-luna | Rating, grape variety, region, food pairing |
 | **vinyl** | plaat, LP, record, album, schijf | Discogs + Google Vision | Artist, album, year, label, genres, pricing |
 | **book** | boek, livre, libro, buch, novel, roman | Google Books + Open Library | Title, authors, publisher, ISBN, cover, rating |
 | **pokemon** | pokémon, pokemonkaart, pokemon card, tcg, trading card | pokemontcg.io | Card name, set, rarity, HP, TCGPlayer & CardMarket prices |

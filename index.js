@@ -315,7 +315,7 @@ const processImageWithOpenAI = async (base64Image, language = 'en', userTags = [
   
   try {
     const response = await openai.responses.create({
-      model: "gpt-4o",
+      model: "gpt-6-luna",
       input: [
         {
           role: "user",
@@ -617,7 +617,7 @@ const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, 
   
   try {
     const response = await openai.responses.create({
-      model: "gpt-4o",
+      model: "gpt-6-luna",
       input: [
         {
           role: "user",
@@ -1194,21 +1194,16 @@ app.get('/', (req, res) => {
  */
 app.get('/test-openai', async (req, res) => {
   try {
-    const response = await openai.chat.completions.create({
-      model: "gpt-4o",
-      messages: [
-        {
-          role: "user",
-          content: "Say 'Hello from Track My Home API'"
-        }
-      ],
-      max_tokens: 10
+    const response = await openai.responses.create({
+      model: "gpt-6-luna",
+      input: "Say 'Hello from Track My Home API'",
+      max_output_tokens: 20
     });
     
     res.json({
       version: API_VERSION,
       success: true,
-      message: response.choices[0].message.content,
+      message: response.output_text,
       model: response.model
     });
   } catch (error) {

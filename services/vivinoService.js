@@ -1,7 +1,7 @@
 /**
  * Wine Enrichment Service
  *
- * Enriches wine items with a lightweight text-only GPT-4o call.
+ * Enriches wine items with a lightweight text-only gpt-6-luna call.
  * Only invoked when a wine tag/item_type is detected (~5% of requests),
  * keeping the main vision prompt small and cheap for non-wine items.
  */
@@ -25,7 +25,7 @@ function buildVivinoSearchUrl(wineName, vintage) {
 }
 
 /**
- * Call GPT-4o (text-only, no image) to get rich wine details.
+ * Call gpt-6-luna (text-only, no image) to get rich wine details.
  * @param {string} wineName
  * @param {string|null} winery
  * @param {number|null} vintage
@@ -34,11 +34,11 @@ function buildVivinoSearchUrl(wineName, vintage) {
 async function fetchWineDetails(wineName, winery, vintage) {
   const wineQuery = [wineName, winery, vintage].filter(Boolean).join(', ');
 
-  console.log(`[Wine] Fetching details via text-only GPT-4o for: ${wineQuery}`);
+  console.log(`[Wine] Fetching details via text-only gpt-6-luna for: ${wineQuery}`);
 
   try {
     const response = await openai.responses.create({
-      model: 'gpt-4o-mini',
+      model: 'gpt-6-luna',
       input: [
         {
           role: 'user',
@@ -73,7 +73,7 @@ async function fetchWineDetails(wineName, winery, vintage) {
 
     const usage = response.usage || {};
     const totalTokens = usage.total_tokens || ((usage.input_tokens || 0) + (usage.output_tokens || 0));
-    console.log(`[Wine] GPT-4o-mini enrichment used ${totalTokens} tokens`);
+    console.log(`[Wine] gpt-6-luna enrichment used ${totalTokens} tokens`);
 
     return parsed;
   } catch (error) {
@@ -83,7 +83,7 @@ async function fetchWineDetails(wineName, winery, vintage) {
 }
 
 /**
- * Enrich a wine item with a separate text-only GPT-4o call.
+ * Enrich a wine item with a separate text-only gpt-6-luna call.
  * @param {Object} item - Item from OpenAI response (with collector_details)
  * @returns {Promise<Object>} Enriched item with collector_data
  */

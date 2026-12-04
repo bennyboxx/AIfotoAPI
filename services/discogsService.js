@@ -562,8 +562,8 @@ async function enrichVinylWithExtraInfo(collectorDetails, extraInfo) {
  *
  * Strategy: Vision-first.
  * Google Cloud Vision WEB_DETECTION does a reverse image search on the
- * actual internet and is more reliable than GPT-4o for album identification
- * (GPT-4o often hallucinates with high confidence). We use GPT-4o's
+ * actual internet and is more reliable than gpt-6-luna for album identification
+ * (gpt-6-luna often hallucinates with high confidence). We use gpt-6-luna's
  * artist/album guess only as a last-resort fallback when Vision fails.
  *
  * @param {Object} item - Item from OpenAI (with collector_details and _base64Image)
@@ -571,17 +571,17 @@ async function enrichVinylWithExtraInfo(collectorDetails, extraInfo) {
  */
 async function enrichVinylItem(item) {
   try {
-    // DEFENSIVE: ignore GPT-4o's vinyl guesses — they're unreliable and cause hallucinations.
-    // Vision handles all vinyl identification. GPT-4o only classifies + describes condition.
+    // DEFENSIVE: ignore gpt-6-luna vinyl guesses — they're unreliable and cause hallucinations.
+    // Vision handles all vinyl identification. gpt-6-luna only classifies + describes condition.
     if (item.collector_details) {
       if (item.collector_details.artist || item.collector_details.album || item.collector_details.release_year) {
-        console.log(`[Discogs] Ignoring GPT-4o vinyl guess (${item.collector_details.artist} - ${item.collector_details.album}) — Vision handles identification`);
+        console.log(`[Discogs] Ignoring gpt-6-luna vinyl guess (${item.collector_details.artist} - ${item.collector_details.album}) — Vision handles identification`);
       }
       item.collector_details.artist = null;
       item.collector_details.album = null;
       item.collector_details.release_year = null;
     }
-    // Strip GPT-4o vinyl questions — catalog number / barcode come from us
+    // Strip gpt-6-luna vinyl questions — catalog number / barcode come from us
     item.followup_questions = [];
 
     let artist = null;
