@@ -384,7 +384,7 @@ Content-Type: application/json
   "version": "1.0.4",
   "item": {
     "name": "Pink Floyd - Dark Side of the Moon",
-    "description": "Original 1973 pressing van het iconische album",
+    "description": "Gatefoldhoes met lichte slijtage",
     "estimated_value": 85.00,
     "quantity": 1,
     "accuracy": 0.89,
@@ -428,7 +428,7 @@ Content-Type: application/json
 ```
 
 **Note:** 
-- Alle details (conditie, merk, model, etc.) worden opgenomen in het `description` veld.
+- Het `description` veld is één korte zin met alleen een bruikbaar zichtbaar detail, zoals merk, model, kleur, materiaal, maat of een duidelijke staat.
 - De output taal kan worden gespecificeerd via de `language` parameter. Zonder deze parameter wordt Engels gebruikt.
 
 ### GET /health
