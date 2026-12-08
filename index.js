@@ -271,6 +271,27 @@ function applyShortDescription(item) {
   return { ...item, description: shortenItemDescription(item.description) };
 }
 
+const SINGLE_ITEM_MODEL = 'gpt-6-luna';
+const SINGLE_ITEM_RETRY_MODEL = 'gpt-6.1-terra';
+const SINGLE_ITEM_ACCURACY_RETRY_THRESHOLD = 0.65;
+
+/**
+ * @param {Object} first
+ * @param {Object} second
+ * @returns {Object}
+ */
+function addTokenUsage(first, second) {
+  const left = first || {};
+  const right = second || {};
+  return {
+    prompt_tokens: (left.prompt_tokens || 0) + (right.prompt_tokens || 0),
+    completion_tokens: (left.completion_tokens || 0) + (right.completion_tokens || 0),
+    total_tokens: (left.total_tokens || 0) + (right.total_tokens || 0),
+    input_tokens: (left.input_tokens || 0) + (right.input_tokens || 0),
+    output_tokens: (left.output_tokens || 0) + (right.output_tokens || 0)
+  };
+}
+
 /**
  * Process image with OpenAI Vision API
  * @param {string} base64Image - Base64 encoded image
@@ -565,7 +586,7 @@ const processImageWithOpenAI = async (base64Image, language = 'en', userTags = [
  * @param {string} language - Language for the output (default: 'en' for English)
  * @param {Array<string>} userTags - Optional array of user tags for classification
  * @param {string} userTips - Optional recognition hints (sentences/words)
- * @returns {Object} OpenAI response with single item details and token usage
+ * @returns {Object} OpenAI response with single item details, the model that produced it, and token usage
  */
 const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, language = 'en', userTags = [], userTips = '') => {
   // Compress image to reduce token usage
@@ -615,9 +636,10 @@ const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, 
     promptText = `You are an expert in visually analyzing household items, with special attention to collectible items. Identify and analyze the MOST PROMINENT or VALUABLE item in this image. Return ONLY a JSON object with a single 'item' object:\n\n{\n  "item": {\n    "name": "Item name",\n    "description": "Silver, scratch on the lid",\n    "estimated_value": 25.50,\n    "quantity": 1,\n    "accuracy": 0.95,\n    "item_type": "wine" | "vinyl" | "book" | "pokemon" | "art" | "general",\n    "tags": [\"relevant\", \"tags\"],\n    "collector_details": {\n      "winery": "Château Name" or null,\n      "vintage": 2015 or null,\n      "wine_name": "Full wine name" or null,\n      "artist": "Artist Name" or null,\n      "album": "Album Title" or null,\n      "release_year": 1973 or null,\n      "title": "Book Title" or null,\n      "author": "Author Name" or null,\n      "isbn": "9780123456789" or null,\n      "card_name": "Charizard" or null,\n      "set_name": "Base Set" or null,\n      "card_number": "4/102" or null,\n      "hp": "120" or null,\n      "artwork_title": "Starry Night" or null,\n      "artwork_artist": "Vincent van Gogh" or null,\n      "year_created": "1889" or null\n    },\n    "followup_questions": [\n      {\n        "field": "catalog_number",\n        "question": "What is the catalog number on the record label?",\n        "priority": "high"\n      }\n    ]\n  }\n}\n\nStrict rules:\n- Output must be ONLY a JSON object with key 'item' (no prose).\n- Choose the most prominent, valuable, or significant item in the image.\n- Prices in euros as numbers (no currency symbol).\n- accuracy: 0.0–1.0 (confidence in identification).\n${DESCRIPTION_RULE}\n- item_type: Use "wine" for wine bottles, "vinyl" for vinyl records/LPs, "book" for books/novels/cookbooks, "pokemon" for Pokémon TCG trading cards, "art" for paintings/prints/posters/framed artworks, "general" for other items.\n- tags: Array of relevant tags assigned to this item${tagsInstruction}${tipsInstruction}\n- collector_details: ALWAYS include this object with ALL fields (set unused ones to null).\n  - For WINE: set winery, vintage, wine_name (set others to null)\n  - For VINYL: ALWAYS set artist, album, and release_year to null. A dedicated image recognition service (Google Vision reverse image search) will identify the vinyl from the cover image. DO NOT attempt to identify the artist, album, or year — not even if text is clearly visible on the cover. Your ONLY job for vinyl is to classify (item_type: "vinyl"), describe the physical item, and estimate its condition/value.\n  - For BOOK: set title and author from the cover. Include isbn ONLY if clearly visible on the back cover. Set all non-book fields to null.\n  - For POKEMON: set card_name (the Pokémon name, top-left of the card), set_name (from the set symbol or text), card_number (bottom-right, e.g. "4/102"), and hp (if visible). Set all non-Pokémon fields to null.\n  - For ART: ALWAYS set artwork_title, artwork_artist, and year_created to null. A dedicated image recognition service (Google Vision reverse image search) will identify the artwork from the image. DO NOT guess — even if a signature is visible. Your ONLY job for art is to classify (item_type: "art"), describe the physical piece (frame, medium, size), and estimate condition/value.\n  - For GENERAL: set ALL fields to null\n- followup_questions: Array of questions to ask the user for better identification.\n  - Each question has: field, question, priority\n  - field: one of "catalog_number", "barcode", "vintage_year", "serial_number", "model_number", "condition", "isbn", "card_number", "set_name", "artist_name", "artwork_title"\n  - question: The question text (in the same language as name/description)\n  - priority: "high", "medium", or "low"\n  - For VINYL: ALWAYS return an empty array. Identification is handled by Google Vision — do not ask any questions.\n  - For ART: ALWAYS return an empty array. Identification is handled by Google Vision — do not ask any questions.\n  - For WINE: ask for barcode and/or vintage_year if not clearly readable\n  - For BOOK: ask for isbn if not clearly readable\n  - For POKEMON: ask for card_number (e.g. 4/102) or set_name if not clearly visible\n  - For GENERAL: ask for serial_number or model_number if helpful\n  - Only include questions when extra info would SIGNIFICANTLY improve identification\n  - If confident (accuracy >= 0.85), return an empty array${languageInstruction}\n- For VINYL items specifically: keep the name generic, such as "Vinyl Record". The description is one short sentence about this physical copy only, such as sleeve wear, a color variant, a double LP, or a gatefold. Do not mention artist, album, or year.\n- For ART items specifically: keep the name generic, such as "Framed Artwork" or "Art Print". The description is one short sentence about the physical piece only, such as the frame, the medium, or the approximate size. Do not mention title, artist, or year.\n\nAnalyze this image (dimensions: ${imageWidth}x${imageHeight} pixels) and return the JSON object.`;
   }
   
+  const requestSingleItem = async (model) => {
   try {
     const response = await openai.responses.create({
-      model: "gpt-6-luna",
+      model,
       input: [
         {
           role: "user",
@@ -728,7 +750,7 @@ const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, 
       .replace(/\s*```\s*$/i, '')
       .trim();
     
-    console.log('[OpenAI Single] Response length:', contentClean.length, 'characters');
+    console.log(`[OpenAI Single] ${model} response length:`, contentClean.length, 'characters');
     console.log('[OpenAI Single] First 200 chars:', contentClean.substring(0, 200));
     
     // Extract token usage information
@@ -740,7 +762,7 @@ const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, 
     // Log detailed token usage
     const estimatedImageTokens = Math.ceil((imageWidth * imageHeight) / 768);
     
-    console.log('Token usage details:', {
+    console.log(`[OpenAI Single] ${model} token usage:`, {
       prompt_tokens: promptTokens,
       completion_tokens: completionTokens,
       total_tokens: totalTokens,
@@ -821,6 +843,42 @@ const processSingleItemWithOpenAI = async (base64Image, itemDescription = null, 
       console.error('OpenAI API setup error:', error.message);
       throw new Error(`OpenAI API error: ${error.message}`);
     }
+  }
+  };
+
+  const first = await requestSingleItem(SINGLE_ITEM_MODEL);
+  const accuracy = first.item && first.item.accuracy;
+  console.log(`[OpenAI Single] ${SINGLE_ITEM_MODEL} accuracy: ${accuracy}`);
+
+  if (typeof accuracy !== 'number' || accuracy >= SINGLE_ITEM_ACCURACY_RETRY_THRESHOLD) {
+    return { ...first, model: SINGLE_ITEM_MODEL };
+  }
+
+  console.log(`[OpenAI Single] accuracy ${accuracy} < ${SINGLE_ITEM_ACCURACY_RETRY_THRESHOLD}, retrying with ${SINGLE_ITEM_RETRY_MODEL}`);
+
+  try {
+    const second = await requestSingleItem(SINGLE_ITEM_RETRY_MODEL);
+    console.log(`[OpenAI Single] ${SINGLE_ITEM_RETRY_MODEL} accuracy: ${second.item && second.item.accuracy}`);
+    return {
+      item: second.item,
+      model: SINGLE_ITEM_RETRY_MODEL,
+      token_usage: addTokenUsage(first.token_usage, second.token_usage),
+      warnings: [
+        ...first.warnings,
+        ...second.warnings,
+        `Recognition retried with ${SINGLE_ITEM_RETRY_MODEL} because accuracy was ${accuracy}`
+      ]
+    };
+  } catch (error) {
+    console.error(`[OpenAI Single] Retry with ${SINGLE_ITEM_RETRY_MODEL} failed:`, error);
+    return {
+      ...first,
+      model: SINGLE_ITEM_MODEL,
+      warnings: [
+        ...first.warnings,
+        `Retry with ${SINGLE_ITEM_RETRY_MODEL} failed, kept ${SINGLE_ITEM_MODEL} result: ${error.message}`
+      ]
+    };
   }
 };
 
@@ -982,6 +1040,7 @@ app.post('/process-single', verifyFirebaseToken, async (req, res) => {
     const response = {
       version: API_VERSION,
       item: enrichedItem,
+      model: result.model,
       token_usage: result.token_usage,
       warnings: result.warnings || [],
       processing_time: processingTime,
